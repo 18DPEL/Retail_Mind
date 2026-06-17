@@ -1,0 +1,380 @@
+# ============================================================
+# RetailMind MVP — Semantic Layer Metadata
+# This file is read by the AI engine at runtime.
+# The Prompt Builder injects relevant sections into LLM prompts.
+# ============================================================
+
+version: "1.0"
+last_updated: "2026-06-16"
+database: "postgresql"
+
+# ============================================================
+# SECTION 1: SCHEMA — Table & Column Definitions
+# The AI uses this to understand what each field means
+# ============================================================
+schema:
+
+  branch:
+    business_name: "Branch / Store"
+    description: "Physical retail store or outlet location"
+    columns:
+      branch_id:
+        business_name: "Branch ID"
+        type: "integer"
+        role: "primary_key"
+      branch_name:
+        business_name: "Branch Name"
+        type: "varchar"
+        example: "Downtown Megastore"
+      branch_code:
+        business_name: "Branch Code"
+        type: "varchar"
+        example: "BR-DT"
+      region:
+        business_name: "Region"
+        type: "varchar"
+        values: ["North", "South", "East", "West"]
+      branch_type:
+        business_name: "Branch Type"
+        type: "varchar"
+        values: ["retail", "warehouse", "franchise"]
+      city:
+        business_name: "City"
+        type: "varchar"
+
+  product:
+    business_name: "Product / SKU"
+    description: "Individual product or stock-keeping unit"
+    columns:
+      product_id:
+        business_name: "Product ID"
+        type: "integer"
+        role: "primary_key"
+      product_code:
+        business_name: "Product Code"
+        type: "varchar"
+        example: "EL-001"
+      product_name:
+        business_name: "Product Name"
+        type: "varchar"
+        example: "Wireless Earbuds Pro"
+      category:
+        business_name: "Product Category"
+        type: "varchar"
+        values: ["Electronics", "Grocery", "Apparel", "Cosmetics"]
+      sub_category:
+        business_name: "Sub-Category"
+        type: "varchar"
+      unit_cost:
+        business_name: "Cost Price"
+        type: "numeric"
+        note: "Purchase/cost price. Used for inventory valuation, COGS, shrinkage value."
+      unit_price:
+        business_name: "Selling Price"
+        type: "numeric"
+        note: "Retail/MRP price. Used for revenue calculations."
+      reorder_level:
+        business_name: "Reorder Level"
+        type: "integer"
+        note: "When closing_stock <= reorder_level, product needs reordering."
+      status:
+        business_name: "Product Status"
+        type: "varchar"
+        values: ["active", "discontinued"]
+        note: "Only active products included in OOS, overstock, reorder calculations."
+
+  sales:
+    business_name: "Sales Transactions"
+    description: "Transaction-level sales data. One row per product per transaction."
+    columns:
+      sales_id:
+        business_name: "Sales Record ID"
+        type: "bigint"
+        role: "primary_key"
+      transaction_id:
+        business_name: "Transaction / Receipt Number"
+        type: "varchar"
+        note: "Groups multiple products into one basket/receipt. Used for Average Basket Value."
+      transaction_date:
+        business_name: "Sale Date"
+        type: "date"
+        note: "Date of the transaction. Primary filter for all time-based queries."
+      branch_id:
+        business_name: "Branch"
+        type: "integer"
+        role: "foreign_key"
+        references: "branch.branch_id"
+      product_id:
+        business_name: "Product"
+        type: "integer"
+        role: "foreign_key"
+        references: "product.product_id"
+      quantity_sold:
+        business_name: "Units Sold"
+        type: "integer"
+        note: "Number of units sold in this line item."
+      gross_sales:
+        business_name: "Gross Sales"
+        type: "numeric"
+        note: "Total sale amount before any deductions (quantity × unit_price)."
+      discount:
+        business_name: "Discount Amount"
+        type: "numeric"
+        note: "Discount applied to this line item."
+      return_value:
+        business_name: "Return Amount"
+        type: "numeric"
+        note: "Value of returned items. Reduces Net Sales."
+      net_sales:
+        business_name: "Net Sales"
+        type: "numeric"
+        note: "gross_sales - discount - return_value. PRIMARY revenue measure."
+      void_flag:
+        business_name: "Void Flag"
+        type: "char"
+        values: ["Y", "N"]
+        note: "Y = voided transaction. MUST be excluded from ALL calculations."
+
+  inventory:
+    business_name: "Inventory / Stock Snapshot"
+    description: "Daily stock snapshot. One row per product per branch per day."
+    columns:
+      inventory_id:
+        business_name: "Inventory Record ID"
+        type: "bigint"
+        role: "primary_key"
+      snapshot_date:
+        business_name: "Stock Date"
+        type: "date"
+        note: "Date of this inventory snapshot. Use latest date for current stock."
+      branch_id:
+        business_name: "Branch"
+        type: "integer"
+        role: "foreign_key"
+        references: "branch.branch_id"
+      product_id:
+        business_name: "Product"
+        type: "integer"
+        role: "foreign_key"
+        references: "product.product_id"
+      opening_stock:
+        business_name: "Opening Stock"
+        type: "integer"
+        note: "Stock at start of day. Used for Stock Turnover Ratio."
+      received_quantity:
+        business_name: "Stock Received"
+        type: "integer"
+        note: "Units received/replenished on this day."
+      closing_stock:
+        business_name: "Closing Stock / Available Stock"
+        type: "integer"
+        note: "Stock at end of day. PRIMARY field for stock level, OOS, overstock, reorder."
+      shrinkage_quantity:
+        business_name: "Shrinkage Units"
+        type: "integer"
+        note: "Units lost (Expected minus Actual after stock count). Core field for all shrinkage KPIs."
+
+# ============================================================
+# SECTION 2: KPIs — Formulas & Definitions
+# The AI uses this to generate correct SQL
+# ============================================================
+kpis:
+
+  # --- SALES KPIs ---
+  total_net_sales:
+    business_name: "Total Net Sales"
+    category: "sales"
+    formula: "SUM(net_sales) FROM sales WHERE void_flag = 'N'"
+    unit: "currency"
+    description: "Total revenue after returns and discounts. Voids excluded."
+
+  sales_growth_pct:
+    business_name: "Sales Growth %"
+    category: "sales"
+    formula: "(current_period_sales - previous_period_sales) / previous_period_sales * 100"
+    unit: "percentage"
+    description: "Period-over-period sales growth rate."
+
+  average_basket_value:
+    business_name: "Average Basket Value"
+    category: "sales"
+    formula: "SUM(net_sales) / COUNT(DISTINCT transaction_id) WHERE void_flag = 'N'"
+    unit: "currency"
+    description: "Average spend per transaction/receipt."
+
+  transaction_count:
+    business_name: "Number of Transactions"
+    category: "sales"
+    formula: "COUNT(DISTINCT transaction_id) WHERE void_flag = 'N'"
+    unit: "count"
+    description: "Total unique transactions. Voids excluded."
+
+  return_rate_pct:
+    business_name: "Return Rate %"
+    category: "sales"
+    formula: "SUM(return_value) / SUM(gross_sales) * 100 WHERE void_flag = 'N'"
+    unit: "percentage"
+    description: "Percentage of gross sales returned."
+
+  # --- INVENTORY KPIs ---
+  current_stock:
+    business_name: "Current Stock / Closing Stock"
+    category: "inventory"
+    formula: "closing_stock from latest snapshot_date"
+    unit: "units"
+    description: "Available stock for a product at a branch."
+
+  stock_cover_days:
+    business_name: "Stock Cover Days"
+    category: "inventory"
+    formula: "closing_stock / (SUM(quantity_sold) / 30) — using last 30 days sales"
+    unit: "days"
+    description: "How many days current stock will last at current sales rate."
+    note: "If average daily sales = 0, return 'No sales in period'."
+
+  out_of_stock_rate:
+    business_name: "Out of Stock Rate %"
+    category: "inventory"
+    formula: "COUNT(products WHERE closing_stock = 0) / COUNT(all active products) * 100"
+    unit: "percentage"
+    description: "Percentage of active products with zero stock."
+
+  total_inventory_value:
+    business_name: "Total Inventory Value"
+    category: "inventory"
+    formula: "SUM(closing_stock * unit_cost)"
+    unit: "currency"
+    description: "Total stock value at cost price across all branches."
+    note: "Always valued at cost price, not selling price."
+
+  stock_turnover_ratio:
+    business_name: "Stock Turnover Ratio"
+    category: "inventory"
+    formula: "COGS / Average Inventory Value"
+    components:
+      cogs: "SUM(quantity_sold * unit_cost)"
+      avg_inventory: "(SUM(opening_stock * unit_cost) + SUM(closing_stock * unit_cost)) / 2"
+    unit: "ratio"
+    description: "How many times inventory is sold and replaced in a period."
+
+  # --- SHRINKAGE KPIs ---
+  shrinkage_value:
+    business_name: "Shrinkage Value"
+    category: "shrinkage"
+    formula: "SUM(shrinkage_quantity * unit_cost)"
+    unit: "currency"
+    description: "Total value of stock lost to shrinkage. Valued at cost price."
+
+  shrinkage_pct:
+    business_name: "Shrinkage %"
+    category: "shrinkage"
+    formula: "shrinkage_value / total_net_sales * 100"
+    unit: "percentage"
+    description: "Shrinkage as a percentage of total sales."
+    thresholds:
+      normal: "<= 2%"
+      warning: "2.01% - 5%"
+      critical: "> 5%"
+
+  annualized_shrinkage:
+    business_name: "Estimated Annual Shrinkage Loss"
+    category: "shrinkage"
+    formula: "AVG(monthly_shrinkage over last 3 months) * 12"
+    unit: "currency"
+    description: "Projected annual loss based on recent shrinkage trend."
+
+# ============================================================
+# SECTION 3: BUSINESS RULES
+# The AI applies these when generating SQL and explanations
+# ============================================================
+business_rules:
+
+  void_exclusion:
+    rule: "Void transactions (void_flag = 'Y') must be excluded from ALL calculations"
+    applies_to: ["total_net_sales", "sales_growth_pct", "average_basket_value", "transaction_count", "return_rate_pct"]
+    sql_condition: "void_flag = 'N'"
+
+  returns_reduce_sales:
+    rule: "Returns reduce Net Sales"
+    applies_to: ["total_net_sales", "sales_growth_pct"]
+    note: "net_sales already accounts for returns (gross - discount - return_value)"
+
+  active_products_only:
+    rule: "Only active products are included in inventory calculations"
+    applies_to: ["out_of_stock_rate", "stock_cover_days", "current_stock"]
+    sql_condition: "product.status = 'active'"
+    note: "Discontinued products excluded from OOS, overstock, and reorder counts."
+
+  overstock_threshold:
+    rule: "Stock Cover > 90 Days = Overstock"
+    applies_to: ["stock_cover_days"]
+    threshold: 90
+    unit: "days"
+
+  reorder_threshold:
+    rule: "When closing_stock <= reorder_level, product needs reordering"
+    applies_to: ["current_stock"]
+    sql_condition: "closing_stock <= product.reorder_level"
+
+  shrinkage_warning:
+    rule: "Shrinkage > 2% of sales = Warning"
+    applies_to: ["shrinkage_pct"]
+    threshold: 2.0
+    unit: "percentage"
+    severity: "warning"
+
+  shrinkage_critical:
+    rule: "Shrinkage > 5% of sales = Critical"
+    applies_to: ["shrinkage_pct"]
+    threshold: 5.0
+    unit: "percentage"
+    severity: "critical"
+
+  cost_price_valuation:
+    rule: "Inventory and shrinkage are always valued at cost price, not selling price"
+    applies_to: ["total_inventory_value", "shrinkage_value", "annualized_shrinkage"]
+    note: "Use product.unit_cost, not product.unit_price"
+
+  latest_snapshot:
+    rule: "For current stock queries, always use the latest snapshot_date"
+    applies_to: ["current_stock", "out_of_stock_rate"]
+    sql_pattern: "ORDER BY snapshot_date DESC LIMIT 1 per product/branch"
+
+# ============================================================
+# SECTION 4: QUESTION CATEGORIES
+# The AI classifier uses this to route questions
+# ============================================================
+categories:
+
+  sales:
+    keywords: ["sales", "revenue", "selling", "sold", "basket", "transaction", "receipt", "return", "growth", "top selling", "bottom", "trend", "daily sales"]
+    tables: ["sales", "product", "branch"]
+    kpis: ["total_net_sales", "sales_growth_pct", "average_basket_value", "transaction_count", "return_rate_pct"]
+    mandatory_filter: "void_flag = 'N'"
+
+  inventory:
+    keywords: ["stock", "inventory", "out of stock", "overstock", "reorder", "stock cover", "replenish", "received", "turnover", "warehouse"]
+    tables: ["inventory", "product", "branch"]
+    kpis: ["current_stock", "stock_cover_days", "out_of_stock_rate", "total_inventory_value", "stock_turnover_ratio"]
+    mandatory_filter: "product.status = 'active'"
+
+  shrinkage:
+    keywords: ["shrinkage", "loss", "theft", "missing", "shrink", "wastage", "leakage", "pilferage"]
+    tables: ["inventory", "sales", "product", "branch"]
+    kpis: ["shrinkage_value", "shrinkage_pct", "annualized_shrinkage"]
+    mandatory_filter: "shrinkage_quantity > 0"
+
+# ============================================================
+# SECTION 5: SQL GENERATION RULES
+# Safety and formatting rules for generated SQL
+# ============================================================
+sql_rules:
+  allowed_operations: ["SELECT"]
+  blocked_operations: ["INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "TRUNCATE", "CREATE"]
+  max_rows: 100
+  date_format: "YYYY-MM-DD"
+  null_handling: "Use COALESCE for nullable numeric fields"
+  division_safety: "Always use NULLIF(denominator, 0) to prevent division by zero"
+  rounding: "ROUND to 2 decimal places for percentages and currency"
+  ordering: "Always include ORDER BY for ranking queries"
+  aliases: "Use business-friendly column aliases (e.g., AS total_net_sales, AS branch_name)"

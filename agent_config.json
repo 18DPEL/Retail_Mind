@@ -1,0 +1,7 @@
+{
+    "agent_name": "RetailMind AI Assistant",
+    "greeting": "Welcome! Ask me anything about the ,retail business,Sales Growth,Average Basket,Stock Cover Days. I will answer only from the uploaded knowledge base context.",
+
+    "top_k": 5,
+    "model_name": "llama-3.3-70b-versatile"
+}
