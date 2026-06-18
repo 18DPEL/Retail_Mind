@@ -9,6 +9,7 @@ import yaml
 import os
 from pathlib import Path
 from dotenv import load_dotenv
+from logger import logger
 
 # Load environment variables
 load_dotenv()
@@ -22,6 +23,7 @@ def load_classifier_prompt(yaml_path: str = None) -> dict:
     if yaml_path is None:
         yaml_path = Path(__file__).parent / "retailmind_classifier_prompt.yaml"
     
+    logger.info(f"Loading classifier prompt from: {yaml_path}")
     with open(yaml_path, "r", encoding="utf-8") as f:
         return yaml.safe_load(f)
 
@@ -56,6 +58,7 @@ def classify_with_openai(user_question: str, prompt_config: dict) -> dict:
     client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
     messages = build_classifier_messages(user_question, prompt_config)
     
+    logger.info(f"Classifying question with OpenAI: '{user_question}'")
     response = client.chat.completions.create(
         model="gpt-4o-mini",  # Fast & cheap for classification
         messages=messages,
@@ -65,6 +68,7 @@ def classify_with_openai(user_question: str, prompt_config: dict) -> dict:
     )
     
     result = json.loads(response.choices[0].message.content)
+    logger.info(f"OpenAI Classification Result: {result}")
     return result
 
 
@@ -82,6 +86,7 @@ def classify_with_claude(user_question: str, prompt_config: dict) -> dict:
     system_msg = messages[0]["content"]
     chat_messages = messages[1:]
     
+    logger.info(f"Classifying question with Claude: '{user_question}'")
     response = client.messages.create(
         model="claude-sonnet-4-20250514",
         system=system_msg,
@@ -91,6 +96,7 @@ def classify_with_claude(user_question: str, prompt_config: dict) -> dict:
     )
     
     result = json.loads(response.content[0].text)
+    logger.info(f"Claude Classification Result: {result}")
     return result
 
 
@@ -110,6 +116,7 @@ def classify_with_gemini(user_question: str, prompt_config: dict) -> dict:
         full_prompt += f"User: {example['user']}\nAssistant: {example['response']}\n\n"
     full_prompt += f"User: {user_question}"
     
+    logger.info(f"Classifying question with Gemini: '{user_question}'")
     response = model.generate_content(
         full_prompt,
         generation_config={"temperature": 0, "max_output_tokens": 100}
@@ -121,6 +128,7 @@ def classify_with_gemini(user_question: str, prompt_config: dict) -> dict:
         text = text.split("```")[1].replace("json", "").strip()
     
     result = json.loads(text)
+    logger.info(f"Gemini Classification Result: {result}")
     return result
 
 
@@ -142,16 +150,24 @@ def classify_question(user_question: str, provider: str = "openai") -> dict:
             "reasoning": "short explanation"
         }
     """
-    prompt_config = load_classifier_prompt()
-    
-    if provider == "openai":
-        return classify_with_openai(user_question, prompt_config)
-    elif provider == "claude":
-        return classify_with_claude(user_question, prompt_config)
-    elif provider == "gemini":
-        return classify_with_gemini(user_question, prompt_config)
-    else:
-        raise ValueError(f"Unknown provider: {provider}")
+    logger.info(f"Classify request received: question='{user_question}', provider='{provider}'")
+    try:
+        prompt_config = load_classifier_prompt()
+        
+        if provider == "openai":
+            res = classify_with_openai(user_question, prompt_config)
+        elif provider == "claude":
+            res = classify_with_claude(user_question, prompt_config)
+        elif provider == "gemini":
+            res = classify_with_gemini(user_question, prompt_config)
+        else:
+            raise ValueError(f"Unknown provider: {provider}")
+            
+        logger.info(f"Classify request success: category='{res.get('category')}', confidence='{res.get('confidence')}'")
+        return res
+    except Exception as e:
+        logger.error(f"Error during question classification: {e}", exc_info=True)
+        raise
 
 
 # --------------------------------------------------
@@ -213,19 +229,19 @@ def run_test_suite(provider: str = "openai"):
             passed = actual == expected
             correct += passed
             
-            status = "✅" if passed else "❌"
-            print(f"{status} {i:2d}. [{actual:10s}] (conf: {confidence:6s}) | {question[:60]}")
+            status = "PASS" if passed else "FAIL"
+            print(f"[{status}] {i:2d}. [{actual:10s}] (conf: {confidence:6s}) | {question[:60]}")
             if not passed:
                 print(f"      Expected: {expected}, Got: {actual}")
                 print(f"      Reason: {result.get('reasoning', 'N/A')}")
         except Exception as e:
-            print(f"❌ {i:2d}. ERROR: {str(e)[:50]} | {question[:50]}")
+            print(f"[ERROR] {i:2d}. ERROR: {str(e)[:50]} | {question[:50]}")
     
     accuracy = correct / total * 100
     print(f"\n{'='*70}")
     print(f"Results: {correct}/{total} correct ({accuracy:.1f}%)")
     print(f"Target:  24/30 (80.0%)")
-    print(f"Status:  {'✅ PASSED' if accuracy >= 80 else '❌ FAILED'}")
+    print(f"Status:  {'PASSED' if accuracy >= 80 else 'FAILED'}")
     print(f"{'='*70}\n")
 
 
@@ -247,7 +263,7 @@ if __name__ == "__main__":
         print("Type a question (or 'quit' to exit):\n")
         
         while True:
-            question = input("❓ ").strip()
+            question = input("Question? ").strip()
             if question.lower() in ("quit", "exit", "q"):
                 break
             if not question:
@@ -255,8 +271,8 @@ if __name__ == "__main__":
             
             try:
                 result = classify_question(question, provider)
-                print(f"   📂 Category:   {result['category']}")
-                print(f"   🎯 Confidence: {result['confidence']}")
-                print(f"   💡 Reasoning:  {result['reasoning']}\n")
+                print(f"   Category:   {result['category']}")
+                print(f"   Confidence: {result['confidence']}")
+                print(f"   Reasoning:  {result['reasoning']}\n")
             except Exception as e:
-                print(f"   ❌ Error: {e}\n")
+                print(f"   Error: {e}\n")

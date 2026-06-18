@@ -15,7 +15,7 @@ from google import genai
 
 load_dotenv()
 
-DATABASE_URL = "postgresql://postgres:Ayub%40123@localhost:5432/hotel_booking_system"
+DATABASE_URL = os.getenv("DATABASE_URL")
 
 # =====================================================
 # Gemini Client
@@ -31,8 +31,8 @@ client = genai.Client(
 
 conn = psycopg2.connect(DATABASE_URL)
 
-# Register pgvector adapter
-register_vector(conn)
+# # Register pgvector adapter
+# register_vector(conn)
 
 # =====================================================
 # Gemini Embedding Function

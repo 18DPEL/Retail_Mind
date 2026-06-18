@@ -7,6 +7,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
+from logger import logger
 
 # Always resolve paths relative to THIS file, not the cwd
 BASE_DIR = Path(__file__).resolve().parent
@@ -30,29 +31,43 @@ DEFAULT_CONFIG = {
 system_prompt =""
 
 def load_config():
+    logger.info(f"Loading configuration from: {CONFIG_PATH}")
     if not os.path.exists(CONFIG_PATH):
+        logger.info(f"Config path {CONFIG_PATH} does not exist. Initializing with DEFAULT_CONFIG.")
         with open(CONFIG_PATH, "w", encoding="utf-8") as f:
             json.dump(DEFAULT_CONFIG, f, indent=4)
         return DEFAULT_CONFIG
     try:
         with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
+            cfg = json.load(f)
+            logger.info("Configuration loaded successfully.")
+            return cfg
+    except Exception as e:
+        logger.error(f"Error loading configuration: {e}. Falling back to default config.", exc_info=True)
         return DEFAULT_CONFIG
 
 def save_config(config):
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-        json.dump(config, f, indent=4)
+    logger.info(f"Saving configuration to: {CONFIG_PATH}")
+    try:
+        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+            json.dump(config, f, indent=4)
+        logger.info("Configuration saved successfully.")
+    except Exception as e:
+        logger.error(f"Error saving configuration: {e}", exc_info=True)
+        raise
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup
+    logger.info("Starting FastAPI app...")
     yield
     # Shutdown: Close database connection
+    logger.info("Shutting down FastAPI app. Closing database connection...")
     try:
         conn.close()
-    except Exception:
-        pass
+        logger.info("Database connection closed successfully.")
+    except Exception as e:
+        logger.error(f"Error closing database connection: {e}", exc_info=True)
 
 app = FastAPI(
     title="Agno Hotel Booking Chatbot Console",
@@ -122,13 +137,16 @@ class DeleteRequest(BaseModel):
 
 @app.post("/db/delete")
 async def delete_document(payload: DeleteRequest):
+    logger.info(f"Delete document request received for: '{payload.document_name}'")
     try:
         with conn.cursor() as cursor:
             cursor.execute("DELETE FROM document_embeddings WHERE document_name = %s;", (payload.document_name,))
         conn.commit()
+        logger.info(f"Document '{payload.document_name}' deleted successfully from database.")
         return {"status": "success", "message": f"Document '{payload.document_name}' deleted successfully."}
     except Exception as e:
         conn.rollback()
+        logger.error(f"Failed to delete document '{payload.document_name}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 class IngestPathRequest(BaseModel):
@@ -138,21 +156,27 @@ class IngestPathRequest(BaseModel):
 async def ingest_file_path(payload: IngestPathRequest):
     import tempfile
     file_path = payload.file_path.strip()
+    logger.info(f"Ingest file path request received: '{file_path}'")
     if not os.path.exists(file_path):
+        logger.warning(f"Ingest file path failed: path does not exist '{file_path}'")
         raise HTTPException(status_code=400, detail=f"File path does not exist: {file_path}")
     
     try:
         from extract_doc import process_document
         from chunk_embedding import chunk_text, get_embedding
         
+        logger.info(f"Processing document: '{file_path}'")
         text = process_document(file_path)
         if not text:
+            logger.warning("Document text extraction empty.")
             raise HTTPException(status_code=400, detail="Could not extract text from document.")
             
         chunks = chunk_text(text)
         if not chunks:
+            logger.warning("No chunks generated from document text.")
             raise HTTPException(status_code=400, detail="No chunks generated from the document.")
             
+        logger.info(f"Generated {len(chunks)} chunks. Calculating embeddings and creating schema...")
         sample_embedding = get_embedding(chunks[0])
         vector_dimension = len(sample_embedding)
         
@@ -181,6 +205,7 @@ async def ingest_file_path(payload: IngestPathRequest):
             cursor.execute("DELETE FROM document_embeddings WHERE document_name = %s;", (document_name,))
         conn.commit()
         
+        logger.info(f"Inserting embeddings into database for: '{document_name}'")
         with conn.cursor() as cursor:
             for idx, chunk in enumerate(chunks, start=1):
                 embedding = get_embedding(chunk)
@@ -203,33 +228,41 @@ async def ingest_file_path(payload: IngestPathRequest):
                 )
         conn.commit()
         
+        logger.info(f"Ingestion successful for '{document_name}'. Inserted {len(chunks)} chunks.")
         return {"status": "success", "message": f"Successfully ingested {len(chunks)} chunks for {document_name}."}
         
     except Exception as e:
         conn.rollback()
+        logger.error(f"Failed to ingest file path '{file_path}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/db/upload")
 async def upload_document(file: UploadFile = File(...)):
     import tempfile
+    logger.info(f"Upload document request received for file: '{file.filename}'")
     suffix = os.path.splitext(file.filename)[1]
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
         content_bytes = await file.read()
         tmp.write(content_bytes)
         tmp_path = tmp.name
+    logger.info(f"Temporary file created at: {tmp_path}")
 
     try:
         from extract_doc import process_document
         from chunk_embedding import chunk_text, get_embedding
         
+        logger.info(f"Extracting text from temp file: {tmp_path}")
         text = process_document(tmp_path)
         if not text:
+            logger.warning("Uploaded file text extraction empty.")
             raise HTTPException(status_code=400, detail="Could not extract text from document or document was empty.")
         
         chunks = chunk_text(text)
         if not chunks:
+            logger.warning("No chunks generated from uploaded file.")
             raise HTTPException(status_code=400, detail="No chunks generated from the document.")
         
+        logger.info(f"Generated {len(chunks)} chunks. Calculating embeddings and creating schema...")
         sample_embedding = get_embedding(chunks[0])
         vector_dimension = len(sample_embedding)
         
@@ -257,6 +290,7 @@ async def upload_document(file: UploadFile = File(...)):
             cursor.execute("DELETE FROM document_embeddings WHERE document_name = %s;", (document_name,))
         conn.commit()
         
+        logger.info(f"Inserting embeddings into database for: '{document_name}'")
         with conn.cursor() as cursor:
             for idx, chunk in enumerate(chunks, start=1):
                 embedding = get_embedding(chunk)
@@ -279,16 +313,20 @@ async def upload_document(file: UploadFile = File(...)):
                 )
         conn.commit()
         
+        logger.info(f"Upload and ingestion successful for '{document_name}'. Inserted {len(chunks)} chunks.")
         return {"status": "success", "message": f"Successfully ingested {len(chunks)} chunks for {document_name}."}
         
     except Exception as e:
         conn.rollback()
-        import traceback
-        traceback.print_exc()
+        logger.error(f"Failed to process uploaded file '{file.filename}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         if os.path.exists(tmp_path):
-            os.remove(tmp_path)
+            try:
+                os.remove(tmp_path)
+                logger.info(f"Temporary file deleted: {tmp_path}")
+            except Exception as remove_err:
+                logger.warning(f"Could not remove temporary file {tmp_path}: {remove_err}")
 
 @app.get("/db-stats")
 async def get_db_stats():
@@ -334,9 +372,13 @@ async def get_db_stats():
 @app.post("/chat")
 async def post_chat(payload: ChatRequest):
     question = payload.question.strip()
+    logger.info(f"Incoming chat request: question='{question}'")
     if not question:
+        logger.warning("Empty question received in chat request.")
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
     
+    import time
+    start_time = time.time()
     try:
         config = load_config()
         top_k = config.get("top_k", 5)
@@ -356,10 +398,12 @@ async def post_chat(payload: ChatRequest):
             from retailmind_classifier import classify_question
             from retailmind_engine import ask_retailmind
             
+            logger.info(f"Attempting RetailMind Engine classification for: '{question}' using provider: {provider}")
             classification = classify_question(question, provider)
             category = classification.get("category", "unknown")
             
             if category != "unknown":
+                logger.info(f"Question classified as retail category '{category}'. Routing to RetailMind Engine...")
                 result = ask_retailmind(question, provider)
                 exp = result.get("explanation", {})
                 summary = exp.get("summary", "No summary generated.")
@@ -380,23 +424,24 @@ async def post_chat(payload: ChatRequest):
                     answer_lines.append(f"**Status:** {status_emoji} {status_val.upper()}")
                 if recommendation:
                     answer_lines.append(f"**Recommendation:** {recommendation}")
-                # if sql:
-                #     answer_lines.append("")
-                #     answer_lines.append("**Generated SQL Query:**")
-                #     answer_lines.append(f"```sql\n{sql}\n```")
                 
+                elapsed = time.time() - start_time
+                logger.info(f"Chat request successfully processed by RetailMind Engine in {elapsed:.3f}s. Category: {category}")
                 return {
                     "answer": "\n".join(answer_lines),
                     "sources": []
                 }
+            else:
+                logger.info("Question classified as 'unknown' retail category. Falling back to pgvector RAG...")
         except Exception as e:
-            print(f"RetailMind Engine routing bypassed or failed: {e}")
+            logger.warning(f"RetailMind Engine routing bypassed or failed: {e}. Falling back to RAG...", exc_info=True)
         
         # 2. Fallback to existing pgvector RAG chatbot logic
-        # Generate Query Embedding
+        logger.info("Initializing fallback RAG flow. Generating embedding...")
         embedding = get_embedding(question)
         vector_str = "[" + ",".join(map(str, embedding)) + "]"
         
+        logger.info(f"Retrieving top {top_k} matching chunks from pgvector...")
         # Retrieve top matching chunks from pgvector
         with conn.cursor() as cursor:
             cursor.execute(
@@ -428,9 +473,12 @@ async def post_chat(payload: ChatRequest):
             )
             
         context = "\n\n".join(context_parts)
+        logger.info(f"Retrieved {len(rows)} matching chunks from database.")
         
         # If no documents are retrieved and context is empty
         if not rows:
+            elapsed = time.time() - start_time
+            logger.info(f"RAG flow completed in {elapsed:.3f}s. No documents found.")
             return {
                 "answer": "I could not find any relevant information in the knowledge base.",
                 "sources": []
@@ -448,15 +496,17 @@ async def post_chat(payload: ChatRequest):
         else:
             prompt = f"{prompt}\n\nQUESTION:\n{question}"
             
+        logger.info(f"Calling Custom PGVector RAG Agent (model: {model_name})...")
         response = agent.run(prompt)
         answer = response.content
         
+        elapsed = time.time() - start_time
+        logger.info(f"Chat request successfully processed by RAG flow in {elapsed:.3f}s.")
         return {
             "answer": answer,
             "sources": sources
         }
         
     except Exception as e:
-        import traceback
-        traceback.print_exc()
+        logger.error(f"Error processing chat request: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))

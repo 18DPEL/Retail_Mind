@@ -9,6 +9,7 @@ import os
 import psycopg2
 from typing import Optional
 from dotenv import load_dotenv
+from logger import logger
 
 # Load environment variables
 load_dotenv()
@@ -31,18 +32,27 @@ class SQLGenerator:
 
     def generate(self, messages: list, provider: str = "openai") -> dict:
         """Send prompt to LLM and get SQL + explanation back."""
-        if provider == "openai":
-            return self._generate_openai(messages)
-        elif provider == "claude":
-            return self._generate_claude(messages)
-        elif provider == "gemini":
-            return self._generate_gemini(messages)
-        else:
-            raise ValueError(f"Unknown provider: {provider}")
+        logger.info(f"Generating SQL query using provider='{provider}'")
+        try:
+            if provider == "openai":
+                res = self._generate_openai(messages)
+            elif provider == "claude":
+                res = self._generate_claude(messages)
+            elif provider == "gemini":
+                res = self._generate_gemini(messages)
+            else:
+                raise ValueError(f"Unknown provider: {provider}")
+            
+            logger.info(f"SQL generation succeeded. Generated SQL: {res.get('sql')}")
+            return res
+        except Exception as e:
+            logger.error(f"SQL generation failed for provider '{provider}': {e}", exc_info=True)
+            raise
 
     def _generate_openai(self, messages: list) -> dict:
         from openai import OpenAI
         client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+        logger.info("Calling OpenAI Chat Completion (gpt-4o)...")
         response = client.chat.completions.create(
             model="gpt-4o",
             messages=messages,
@@ -57,6 +67,7 @@ class SQLGenerator:
         client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
         system_msg = messages[0]["content"]
         chat_msgs = messages[1:]
+        logger.info("Calling Anthropic Claude API (claude-sonnet-4-20250514)...")
         response = client.messages.create(
             model="claude-sonnet-4-20250514",
             system=system_msg,
@@ -74,6 +85,7 @@ class SQLGenerator:
         genai.configure(api_key=os.getenv("GOOGLE_API_KEY"))
         model = genai.GenerativeModel("gemini-2.0-flash")
         full_prompt = messages[0]["content"] + "\n\nUser: " + messages[1]["content"]
+        logger.info("Calling Google Gemini API (gemini-2.0-flash)...")
         response = model.generate_content(
             full_prompt,
             generation_config={"temperature": 0, "max_output_tokens": 1000}
@@ -89,9 +101,11 @@ class SQLGenerator:
         Returns: {"valid": True/False, "errors": [...], "sql": "cleaned sql"}
         """
         sql = llm_response.get("sql", "")
+        logger.info(f"Validating SQL query: {sql}")
         errors = []
 
         if not sql or sql.strip() == "":
+            logger.warning("SQL validation failed: No SQL generated in LLM response.")
             return {"valid": False, "errors": ["No SQL generated"], "sql": ""}
 
         sql_upper = sql.upper().strip()
@@ -127,8 +141,14 @@ class SQLGenerator:
         if not sql.strip().endswith(";"):
             sql = sql.strip() + ";"
 
+        is_valid = len(errors) == 0
+        if is_valid:
+            logger.info(f"SQL query is VALID. Cleaned SQL: {sql}")
+        else:
+            logger.warning(f"SQL query is INVALID. Validation errors: {errors}")
+
         return {
-            "valid": len(errors) == 0,
+            "valid": is_valid,
             "errors": errors,
             "sql": sql
         }
@@ -171,7 +191,10 @@ class QueryExecutor:
             "error": None or "error message"
         }
         """
+        logger.info(f"Executing SQL query: {sql}")
         conn = None
+        import time
+        start_time = time.time()
         try:
             conn = psycopg2.connect(**self.db_config)
             # Read-only transaction for safety
@@ -196,6 +219,8 @@ class QueryExecutor:
                 clean_rows.append(clean_row)
 
             cursor.close()
+            elapsed = time.time() - start_time
+            logger.info(f"Query execution succeeded in {elapsed:.3f}s. Row count: {len(clean_rows)}")
             return {
                 "success": True,
                 "columns": columns,
@@ -205,6 +230,8 @@ class QueryExecutor:
             }
 
         except psycopg2.Error as e:
+            elapsed = time.time() - start_time
+            logger.error(f"Query execution failed in {elapsed:.3f}s: {e}", exc_info=True)
             return {
                 "success": False,
                 "columns": [],
@@ -248,6 +275,7 @@ RESPONSE FORMAT (strict JSON):
     def explain(self, question: str, sql: str, query_result: dict,
                 llm_explanation: str, provider: str = "openai") -> dict:
         """Generate business explanation from query results."""
+        logger.info(f"Generating business explanation using provider='{provider}' for question='{question}'")
 
         # Build the context for the explainer
         user_content = f"""
@@ -268,18 +296,26 @@ Please explain these results in business language."""
             {"role": "user", "content": user_content}
         ]
 
-        if provider == "openai":
-            return self._explain_openai(messages)
-        elif provider == "claude":
-            return self._explain_claude(messages)
-        elif provider == "gemini":
-            return self._explain_gemini(messages)
-        else:
-            raise ValueError(f"Unknown provider: {provider}")
+        try:
+            if provider == "openai":
+                res = self._explain_openai(messages)
+            elif provider == "claude":
+                res = self._explain_claude(messages)
+            elif provider == "gemini":
+                res = self._explain_gemini(messages)
+            else:
+                raise ValueError(f"Unknown provider: {provider}")
+
+            logger.info(f"Generated business explanation: {res.get('summary')}")
+            return res
+        except Exception as e:
+            logger.error(f"Failed to generate business explanation: {e}", exc_info=True)
+            raise
 
     def _explain_openai(self, messages: list) -> dict:
         from openai import OpenAI
         client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+        logger.info("Calling OpenAI Explainer (gpt-4o-mini)...")
         response = client.chat.completions.create(
             model="gpt-4o-mini",
             messages=messages,
@@ -292,6 +328,7 @@ Please explain these results in business language."""
     def _explain_claude(self, messages: list) -> dict:
         import anthropic
         client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+        logger.info("Calling Anthropic Claude Explainer (claude-sonnet-4-20250514)...")
         response = client.messages.create(
             model="claude-sonnet-4-20250514",
             system=messages[0]["content"],
@@ -309,6 +346,7 @@ Please explain these results in business language."""
         genai.configure(api_key=os.getenv("GOOGLE_API_KEY"))
         model = genai.GenerativeModel("gemini-2.0-flash")
         prompt = messages[0]["content"] + "\n\n" + messages[1]["content"]
+        logger.info("Calling Google Gemini Explainer (gemini-2.0-flash)...")
         response = model.generate_content(
             prompt,
             generation_config={"temperature": 0.3, "max_output_tokens": 300}
@@ -337,95 +375,113 @@ def ask_retailmind(question: str, provider: str = "openai",
         "errors": []
     }
     """
+    logger.info(f"Running ask_retailmind pipeline for question='{question}', provider='{provider}'")
+    import time
+    start_time = time.time()
+
     from retailmind_classifier import classify_question
     from retailmind_prompt_builder import MetadataRetriever, PromptBuilder
 
     errors = []
 
-    # Step 6: Classify
-    classification = classify_question(question, provider)
-    category = classification.get("category", "unknown")
+    try:
+        # Step 6: Classify
+        classification = classify_question(question, provider)
+        category = classification.get("category", "unknown")
 
-    if category == "unknown":
-        return {
-            "question": question,
-            "category": "unknown",
-            "sql": None,
-            "results": None,
-            "explanation": {
-                "summary": "This question is not related to retail operations.",
-                "highlight": "N/A",
-                "status": "neutral",
-                "recommendation": "Please ask about sales, inventory, or shrinkage."
-            },
-            "errors": ["Question not recognized as retail-related"]
-        }
+        if category == "unknown":
+            logger.warning(f"Question classified as unknown retail category: '{question}'")
+            res = {
+                "question": question,
+                "category": "unknown",
+                "sql": None,
+                "results": None,
+                "explanation": {
+                    "summary": "This question is not related to retail operations.",
+                    "highlight": "N/A",
+                    "status": "neutral",
+                    "recommendation": "Please ask about sales, inventory, or shrinkage."
+                },
+                "errors": ["Question not recognized as retail-related"]
+            }
+            logger.info(f"ask_retailmind pipeline completed in {time.time() - start_time:.3f}s (category unknown)")
+            return res
 
-    # Step 7-8: Retrieve metadata + Build prompt
-    retriever = MetadataRetriever(metadata_path)
-    builder = PromptBuilder()
-    context = retriever.retrieve(category)
-    messages = builder.build(question, context)
+        # Step 7-8: Retrieve metadata + Build prompt
+        logger.info(f"Retrieving metadata and building prompt for category='{category}'")
+        retriever = MetadataRetriever(metadata_path)
+        builder = PromptBuilder()
+        context = retriever.retrieve(category)
+        messages = builder.build(question, context)
 
-    # Step 9: Generate SQL + Validate
-    generator = SQLGenerator()
-    llm_response = generator.generate(messages, provider)
-    validation = generator.validate(llm_response)
+        # Step 9: Generate SQL + Validate
+        generator = SQLGenerator()
+        llm_response = generator.generate(messages, provider)
+        validation = generator.validate(llm_response)
 
-    if not validation["valid"]:
-        errors.extend(validation["errors"])
-        return {
+        if not validation["valid"]:
+            errors.extend(validation["errors"])
+            res = {
+                "question": question,
+                "category": category,
+                "sql": llm_response.get("sql"),
+                "results": None,
+                "explanation": {
+                    "summary": f"SQL validation failed: {'; '.join(validation['errors'])}",
+                    "highlight": "Error",
+                    "status": "critical",
+                    "recommendation": "The AI generated unsafe or incorrect SQL."
+                },
+                "errors": errors
+            }
+            logger.warning(f"ask_retailmind pipeline failed (SQL validation) in {time.time() - start_time:.3f}s: {errors}")
+            return res
+
+        clean_sql = validation["sql"]
+
+        # Step 10: Execute
+        executor = QueryExecutor(db_config)
+        query_result = executor.execute(clean_sql)
+
+        if not query_result["success"]:
+            errors.append(f"Query execution failed: {query_result['error']}")
+            res = {
+                "question": question,
+                "category": category,
+                "sql": clean_sql,
+                "results": query_result,
+                "explanation": {
+                    "summary": f"Database query failed: {query_result['error']}",
+                    "highlight": "Error",
+                    "status": "critical",
+                    "recommendation": "Check SQL syntax or database connection."
+                },
+                "errors": errors
+            }
+            logger.error(f"ask_retailmind pipeline failed (Query execution) in {time.time() - start_time:.3f}s: {query_result['error']}")
+            return res
+
+        # Step 11: Explain
+        explainer = BusinessExplainer()
+        explanation = explainer.explain(
+            question, clean_sql, query_result,
+            llm_response.get("explanation", ""), provider
+        )
+
+        res = {
             "question": question,
             "category": category,
-            "sql": llm_response.get("sql"),
-            "results": None,
-            "explanation": {
-                "summary": f"SQL validation failed: {'; '.join(validation['errors'])}",
-                "highlight": "Error",
-                "status": "critical",
-                "recommendation": "The AI generated unsafe or incorrect SQL."
-            },
-            "errors": errors
-        }
-
-    clean_sql = validation["sql"]
-
-    # Step 10: Execute
-    executor = QueryExecutor(db_config)
-    query_result = executor.execute(clean_sql)
-
-    if not query_result["success"]:
-        errors.append(f"Query execution failed: {query_result['error']}")
-        return {
-            "question": question,
-            "category": category,
+            "confidence": classification.get("confidence"),
             "sql": clean_sql,
             "results": query_result,
-            "explanation": {
-                "summary": f"Database query failed: {query_result['error']}",
-                "highlight": "Error",
-                "status": "critical",
-                "recommendation": "Check SQL syntax or database connection."
-            },
+            "explanation": explanation,
             "errors": errors
         }
-
-    # Step 11: Explain
-    explainer = BusinessExplainer()
-    explanation = explainer.explain(
-        question, clean_sql, query_result,
-        llm_response.get("explanation", ""), provider
-    )
-
-    return {
-        "question": question,
-        "category": category,
-        "confidence": classification.get("confidence"),
-        "sql": clean_sql,
-        "results": query_result,
-        "explanation": explanation,
-        "errors": errors
-    }
+        logger.info(f"ask_retailmind pipeline successfully finished in {time.time() - start_time:.3f}s")
+        return res
+    except Exception as e:
+        logger.error(f"Uncaught exception in ask_retailmind pipeline: {e}", exc_info=True)
+        raise
 
 
 # --------------------------------------------------
